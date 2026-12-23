@@ -1,0 +1,77 @@
+name: Build STube APK
+
+on:
+  workflow_dispatch:
+    inputs:
+      api_url:
+        description: "Адрес сервера STube, например https://example.com"
+        required: true
+        type: string
+
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Найти проект (распаковать zip при необходимости)
+        run: |
+          if [ -f STube-project-fixed.zip ]; then
+            unzip -oq STube-project-fixed.zip -d unpacked
+            ROOT=unpacked
+          else
+            ROOT=.
+          fi
+          PKG=$(find "$ROOT" -path '*/client/package.json' -not -path '*/node_modules/*' | head -n 1)
+          if [ -z "$PKG" ]; then echo "Не найден client/package.json"; exit 1; fi
+          echo "CLIENT=$(dirname "$PKG")" >> "$GITHUB_ENV"
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - name: Установить зависимости
+        run: |
+          cd "$CLIENT"
+          npm install
+          npm install @capacitor/core@7 @capacitor/android@7
+          npm install -D @capacitor/cli@7
+
+      - name: Собрать интерфейс
+        env:
+          API_URL: ${{ inputs.api_url }}
+        run: |
+          cd "$CLIENT"
+          VITE_API_BASE_URL="${API_URL%/}" npm run build
+
+      - name: Создать Android-проект
+        env:
+          API_URL: ${{ inputs.api_url }}
+        run: |
+          cd "$CLIENT"
+          node -e '
+            const fs = require("fs");
+            const c = { appId: "com.stube.app", appName: "STube", webDir: "dist" };
+            if (process.env.API_URL.startsWith("http://"))
+              c.server = { androidScheme: "http", cleartext: true };
+            fs.writeFileSync("capacitor.config.json", JSON.stringify(c, null, 2));
+          '
+          [ -d android ] || npx cap add android
+          npx cap sync android
+
+      - name: Собрать APK
+        run: |
+          cd "$CLIENT/android"
+          chmod +x gradlew
+          ./gradlew assembleDebug --no-daemon
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: STube-APK
+          path: ${{ env.CLIENT }}/android/app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
